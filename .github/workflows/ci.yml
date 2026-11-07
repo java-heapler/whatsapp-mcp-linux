@@ -10,6 +10,22 @@ permissions:
   contents: read
 
 jobs:
+  go-bridge:
+    name: Go bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: whatsapp-bridge/go.mod
+          cache-dependency-path: whatsapp-bridge/go.sum
+      - name: Run bridge tests
+        working-directory: whatsapp-bridge
+        run: go test ./...
+      - name: Build bridge
+        working-directory: whatsapp-bridge
+        run: go build ./...
+
   python:
     name: ${{ matrix.project }} (Python 3.12)
     runs-on: macos-latest

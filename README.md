@@ -71,6 +71,11 @@ This repo has three subprojects:
    cd whatsapp-bridge && go build -o whatsapp-bridge .
    ```
 
+   If the bridge log reports `Client outdated (405)`, WhatsApp has rejected the
+   pinned `whatsmeow` protocol version. Update the dependency with
+   `go get go.mau.fi/whatsmeow@latest`, then rebuild and restart the bridge.
+   The repository's November 2026 pin is a verified recovery baseline.
+
    Create `~/Library/LaunchAgents/com.mlubich.whatsapp-bridge.plist` with `ProgramArguments`
    pointing at that built binary, `WorkingDirectory` set to `whatsapp-bridge/` (it opens `store/`
    relative to cwd), `RunAtLoad` + `KeepAlive` both `true`, and `StandardOutPath`/`StandardErrorPath`

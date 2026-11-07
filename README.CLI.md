@@ -27,7 +27,8 @@ Repo layout: `wa-mcp/` (Typer CLI → PyPI `wa-mcp`), `whatsapp-mcp-server/` (MC
 
 ## CI
 
-GitHub Actions runs the Python test suite for both `wa-mcp/` and
-`whatsapp-mcp-server/` on macOS with Python 3.12. Each package's pytest
-configuration enforces at least 85% coverage; CI installs from its locked
-`uv.lock` before running the tests.
+GitHub Actions runs the Go bridge tests and build on Ubuntu, plus the Python
+test suites for `wa-mcp/` and `whatsapp-mcp-server/` on macOS with Python 3.12.
+The Go job uses the version declared in `whatsapp-bridge/go.mod`. Each Python
+package's pytest configuration enforces at least 85% coverage; CI installs
+from its locked `uv.lock` before running the tests.
