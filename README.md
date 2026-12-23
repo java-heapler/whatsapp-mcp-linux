@@ -62,34 +62,35 @@ This repo has three subprojects:
 
    After approximately 20 days, you will might need to re-authenticate.
 
-   **Keeping it running (macOS, recommended):** `go run`/a manually-started binary dies when the
-   terminal closes and misses messages that arrive while it's down (the next connection then only
-   gets them via history-sync backfill, which has weaker media-prefetch guarantees than a live
-   connection). Run it under launchd instead:
+   **Keeping it running (recommended):** `go run`/a manually-started binary dies when the
+   terminal closes and misses messages that arrive while it's down. Build the binary once, then let
+   `wa up` run it under the OS service manager:
 
    ```bash
    cd whatsapp-bridge && go build -o whatsapp-bridge .
+   wa up       # Linux: writes ~/.config/systemd/user/whatsapp-bridge.service, systemctl --user enable --now
+               # macOS: writes ~/Library/LaunchAgents/com.mlubich.whatsapp-bridge.plist, launchctl bootstrap
+   wa status   # bridge pid from systemctl/launchctl, REST reachability
+   wa down     # stops and disables the unit (systemctl --user disable --now / launchctl bootout)
    ```
+
+   The unit restarts the bridge on exit, runs it from `whatsapp-bridge/` (it opens `store/` relative
+   to cwd) and appends its output to `~/.wa-cli/bridge.log` (`wa logs`). On a headless Linux box run
+   `loginctl enable-linger $USER` so the user unit keeps running after logout.
 
    If the bridge log reports `Client outdated (405)`, WhatsApp has rejected the
    pinned `whatsmeow` protocol version. Update the dependency with
    `go get go.mau.fi/whatsmeow@latest`, then rebuild and restart the bridge.
    The repository's November 2026 pin is a verified recovery baseline.
 
-   Create `~/Library/LaunchAgents/com.mlubich.whatsapp-bridge.plist` with `ProgramArguments`
-   pointing at that built binary, `WorkingDirectory` set to `whatsapp-bridge/` (it opens `store/`
-   relative to cwd), `RunAtLoad` + `KeepAlive` both `true`, and `StandardOutPath`/`StandardErrorPath`
-   pointed at a log file (e.g. `~/Library/Logs/whatsapp-bridge.log`) — otherwise prefetch failures
-   only ever print to a terminal nobody's watching. Load it with:
-
-   ```bash
-   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mlubich.whatsapp-bridge.plist
-   ```
-
    Only ever run **one** bridge instance against `store/` at a time — a second one logs in with the
    same linked-device session and WhatsApp sends the older connection a `StreamReplaced` error,
-   dropping it. If you also use the `wa` CLI, use `wa down`/`wa up` only for the `mcp` daemon once
-   the bridge itself is launchd-managed; don't let both start a bridge process.
+   dropping it. Pair (scan the QR code) with a foreground `./whatsapp-bridge` first, stop it, then
+   `wa up`.
+
+   **WhatsApp Desktop import is macOS-only.** On Linux there is no WhatsApp Desktop, so history and
+   media come only from the bridge's own SQLite store (`whatsapp-bridge/store/`); contact names come
+   from the bridge's contact list (`whatsmeow_contacts`), not Contacts.app.
 
 3. **Connect to the MCP server**
 

@@ -1259,3 +1259,22 @@ def test_doctor_failure_reports_hint_text_for_failed_check(monkeypatch, tmp_path
 
     assert result.exit_code != 0
     assert "install uv" in _flat(result.output).lower()
+
+
+# --- service-manager failures surface cleanly ---
+
+
+@pytest.mark.parametrize("command,target", [("up", "up_all"), ("down", "down_all"), ("status", "statuses")])
+def test_service_error_fails_cleanly(monkeypatch, command, target):
+    from wa_cli import service
+
+    def boom(**kwargs):
+        raise service.ServiceError("systemctl not found")
+
+    monkeypatch.setattr(daemon, target, boom)
+
+    result = runner.invoke(main.app, [command])
+
+    assert result.exit_code == 1
+    assert "systemctl not found" in _flat(result.output)
+    assert not isinstance(result.exception, service.ServiceError)

@@ -281,6 +281,27 @@ def test_pid_of_returns_int_when_present(pidfile):
 # --- up_all() / down_all() / statuses() ---
 
 
+class FakeManager:
+    """Service-manager port fake: records start/stop, never runs systemctl/launchctl."""
+
+    def __init__(self, running_pid: int | None = None, start_pid: int = 4242):
+        self.running_pid = running_pid
+        self.start_pid = start_pid
+        self.started: list = []
+        self.stopped: list[str] = []
+
+    def start(self, spec) -> None:
+        self.started.append(spec)
+        self.running_pid = self.start_pid
+
+    def stop(self, name: str) -> None:
+        self.stopped.append(name)
+        self.running_pid = None
+
+    def pid(self, name: str) -> int | None:
+        return self.running_pid
+
+
 @pytest.fixture
 def state(tmp_path, monkeypatch):
     """Monkeypatch config paths to point at tmp_path so up_all/down_all/statuses
@@ -300,8 +321,11 @@ def state(tmp_path, monkeypatch):
     monkeypatch.setattr(daemon.config, "bridge_binary", lambda: bridge_binary)
     monkeypatch.setattr(daemon.config, "repo_root", lambda: repo_root)
     monkeypatch.setattr(daemon.config, "bridge_url", lambda: "http://localhost:8080")
+    manager = FakeManager()
+    monkeypatch.setattr(daemon.service, "for_platform", lambda *a, **k: manager)
 
     return {
+        "manager": manager,
         "bridge_pidfile": bridge_pidfile,
         "bridge_log": bridge_log,
         "mcp_pidfile": mcp_pidfile,
@@ -325,7 +349,13 @@ def test_up_all_spawns_both_and_health_gates_bridge(state, monkeypatch):
 
     result = daemon.up_all(spawn=spawn, kill=kill, sleep=lambda s: None)
 
-    assert len(spawn.calls) == 2
+    assert len(spawn.calls) == 1  # mcp only; the bridge goes through the service manager
+    [spec] = state["manager"].started
+    assert spec.name == "whatsapp-bridge"
+    assert spec.argv == [str(state["bridge_binary"])]
+    assert spec.cwd == state["repo_root"] / "whatsapp-bridge"
+    assert spec.log == state["bridge_log"]
+    assert result.bridge.pid == 4242
     assert result.bridge.healthy is True
     assert result.mcp.already_running is False
 
@@ -357,7 +387,7 @@ def test_up_all_reports_unhealthy_bridge_after_timeout(state, monkeypatch):
 
 
 def test_up_all_idempotent_no_double_spawn(state, monkeypatch):
-    state["bridge_pidfile"].write_text("55")
+    state["manager"].running_pid = 55
     state["mcp_pidfile"].write_text("56")
     spawn = FakeSpawn(pid=999)
     kill = FakeKill(alive_pids={55, 56})
@@ -367,29 +397,30 @@ def test_up_all_idempotent_no_double_spawn(state, monkeypatch):
     result = daemon.up_all(spawn=spawn, kill=kill, sleep=lambda s: None)
 
     assert len(spawn.calls) == 0
+    assert state["manager"].started == []
     assert result.bridge.already_running is True
+    assert result.bridge.pid == 55
     assert result.mcp.already_running is True
 
 
 def test_down_all_stops_both(state):
     import signal
 
-    state["bridge_pidfile"].write_text("55")
+    state["manager"].running_pid = 55
     state["mcp_pidfile"].write_text("56")
-    kill = FakeKill(alive_pids={55, 56}, dies_after=1)
+    kill = FakeKill(alive_pids={56}, dies_after=1)
 
     daemon.down_all(kill=kill)
 
-    assert not state["bridge_pidfile"].exists()
+    assert state["manager"].stopped == ["whatsapp-bridge"]
     assert not state["mcp_pidfile"].exists()
-    assert (55, signal.SIGTERM) in kill.calls
     assert (56, signal.SIGTERM) in kill.calls
 
 
 def test_statuses_reports_bridge_and_mcp(state, monkeypatch):
-    state["bridge_pidfile"].write_text("55")
+    state["manager"].running_pid = 55
     state["mcp_pidfile"].write_text("56")
-    kill = FakeKill(alive_pids={55, 56})
+    kill = FakeKill(alive_pids={56})
 
     monkeypatch.setattr(daemon.api, "bridge_alive", lambda base_url, timeout=1.0: True)
 
@@ -1162,9 +1193,9 @@ def test_up_all_health_poll_interval_zero_terminates(state, monkeypatch):
 
 
 def test_up_all_bridge_already_running_mcp_not(state, monkeypatch):
-    state["bridge_pidfile"].write_text("77")
+    state["manager"].running_pid = 77
     spawn = FakeSpawn(pid=500)
-    kill = FakeKill(alive_pids={77})
+    kill = FakeKill(alive_pids=set())
     monkeypatch.setattr(daemon.api, "bridge_alive", lambda base_url, timeout=1.0: True)
 
     result = daemon.up_all(spawn=spawn, kill=kill, sleep=lambda s: None)
@@ -1185,7 +1216,8 @@ def test_up_all_mcp_already_running_bridge_not(state, monkeypatch):
 
     assert result.mcp.already_running is True
     assert result.bridge.already_running is False
-    assert len(spawn.calls) == 1  # only bridge spawned
+    assert len(spawn.calls) == 0  # mcp already up; bridge goes through the manager
+    assert len(state["manager"].started) == 1
 
 
 def test_up_all_spawns_bridge_and_mcp_with_correct_cwd(state, monkeypatch):
@@ -1195,8 +1227,8 @@ def test_up_all_spawns_bridge_and_mcp_with_correct_cwd(state, monkeypatch):
 
     daemon.up_all(spawn=spawn, kill=kill, sleep=lambda s: None)
 
-    bridge_call, mcp_call = spawn.calls
-    assert bridge_call["cwd"] == state["repo_root"] / "whatsapp-bridge"
+    [mcp_call] = spawn.calls
+    assert state["manager"].started[0].cwd == state["repo_root"] / "whatsapp-bridge"
     assert mcp_call["cwd"] == state["repo_root"]
 
 
@@ -1213,8 +1245,8 @@ def test_statuses_reports_stale_mcp_pidfile_as_dead(state, monkeypatch):
 
 
 def test_statuses_mixed_bridge_up_mcp_down(state, monkeypatch):
-    state["bridge_pidfile"].write_text("81")
-    kill = FakeKill(alive_pids={81})
+    state["manager"].running_pid = 81
+    kill = FakeKill(alive_pids=set())
     monkeypatch.setattr(daemon.api, "bridge_alive", lambda base_url, timeout=1.0: True)
 
     result = daemon.statuses(kill=kill)
@@ -1252,13 +1284,12 @@ def test_statuses_calls_bridge_alive_even_when_bridge_pidfile_missing(state, mon
 
 
 def test_down_all_tolerates_both_already_dead(state):
-    state["bridge_pidfile"].write_text("70")
     state["mcp_pidfile"].write_text("71")
     kill = FakeKill(alive_pids=set())
 
     daemon.down_all(kill=kill)  # must not raise
 
-    assert not state["bridge_pidfile"].exists()
+    assert state["manager"].stopped == ["whatsapp-bridge"]
     assert not state["mcp_pidfile"].exists()
 
 
@@ -1266,10 +1297,9 @@ def test_down_all_tolerates_missing_pidfiles(state):
     daemon.down_all(kill=FakeKill())  # neither pidfile exists — must not raise
 
 
-def test_down_all_mixed_one_escalates_one_terminates_cleanly(state):
-    state["bridge_pidfile"].write_text("60")
+def test_down_all_mcp_escalates_to_sigkill(state):
     state["mcp_pidfile"].write_text("61")
-    alive = {60, 61}
+    alive = {61}
     calls = []
 
     def kill(pid, sig):
@@ -1278,14 +1308,28 @@ def test_down_all_mixed_one_escalates_one_terminates_cleanly(state):
             if pid not in alive:
                 raise ProcessLookupError()
             return
-        if pid == 60:
-            alive.discard(60)  # bridge dies cleanly from SIGTERM
         # mcp (61) never dies from a signal -> escalates to SIGKILL
         return
 
     daemon.down_all(kill=kill, sleep=lambda s: None)
 
-    assert not state["bridge_pidfile"].exists()
+    assert state["manager"].stopped == ["whatsapp-bridge"]
     assert not state["mcp_pidfile"].exists()
     assert (61, signal.SIGKILL) in calls
-    assert (60, signal.SIGKILL) not in calls
+
+
+def test_up_all_unhealthy_service_still_reports_manager_pid(state, monkeypatch):
+    monkeypatch.setattr(daemon.api, "bridge_alive", lambda base_url, timeout=1.0: False)
+    result = daemon.up_all(
+        spawn=FakeSpawn(), kill=FakeKill(), sleep=lambda s: None, monotonic=lambda: 99.0, health_timeout=0
+    )
+    assert result.bridge.healthy is False
+    assert result.bridge.pid == 4242
+
+
+def test_up_all_uses_injected_manager_over_platform(state, monkeypatch):
+    monkeypatch.setattr(daemon.api, "bridge_alive", lambda base_url, timeout=1.0: True)
+    mine = FakeManager(start_pid=9)
+    result = daemon.up_all(manager=mine, spawn=FakeSpawn(), kill=FakeKill(), sleep=lambda s: None)
+    assert result.bridge.pid == 9
+    assert state["manager"].started == []

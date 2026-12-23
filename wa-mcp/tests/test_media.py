@@ -346,3 +346,13 @@ def test_post_json_http_error_with_text_body(monkeypatch):
 
     monkeypatch.setattr(media.urllib.request, "urlopen", raiser)
     assert "HTTP 400" in media._post_json("http://b/x", {}, 1)["message"]
+
+
+def test_no_desktop_root_reports_bridge_store_only(env):
+    with pytest.raises(media.MediaError) as exc:
+        media.resolve("M1", GROUP, messages_db=env.db, bridge_url="http://bridge",
+                      desktop_root=None, out_dir=env.out, post=_bridge_down)
+    msg = str(exc.value)
+    assert msg.startswith("bridge: ")
+    assert "macOS-only" in msg and "bridge's own SQLite store" in msg
+    assert "Full Disk Access" not in msg

@@ -27,6 +27,11 @@ FDA_HINT = (
     "Full Disk Access) and retry"
 )
 
+NO_DESKTOP = (
+    "WhatsApp Desktop import is macOS-only; on this platform media and history come "
+    "only from the bridge's own SQLite store (whatsapp-bridge/store/messages.db)"
+)
+
 Post = Callable[[str, dict, float], object]
 
 
@@ -144,7 +149,7 @@ def resolve(
     *,
     messages_db: Path,
     bridge_url: str,
-    desktop_root: Path,
+    desktop_root: Path | None,
     out_dir: Path,
     post: Post | None = None,
 ) -> Result:
@@ -160,6 +165,8 @@ def resolve(
     source = "bridge"
     src, why_bridge = _bridge(post, bridge_url, message_id, chat_jid)
     if src is None:
+        if desktop_root is None:
+            raise MediaError(f"bridge: {why_bridge} | {NO_DESKTOP}")
         source = "desktop"
         try:
             src = _desktop_lookup(message_id, chat_jid, desktop_root)
@@ -182,7 +189,7 @@ def latest(
     limit: int = 1,
     messages_db: Path,
     bridge_url: str,
-    desktop_root: Path,
+    desktop_root: Path | None,
     out_dir: Path,
     post: Post | None = None,
 ) -> list[Result]:

@@ -16,7 +16,7 @@ from pathlib import Path
 
 import typer
 
-from wa_cli import agent, api, config, daemon, db, mcp_reg, media, ui
+from wa_cli import agent, api, config, daemon, db, mcp_reg, media, service, ui
 
 app = typer.Typer(
     name="wa",
@@ -113,11 +113,20 @@ def _fail(msg: str) -> None:
     raise typer.Exit(code=1)
 
 
+def _service(fn):
+    """Run a daemon call; a service-manager failure becomes a clean error panel."""
+    try:
+        return fn()
+    except service.ServiceError as exc:
+        _fail(str(exc))
+
+
 @app.command()
 def up() -> None:
-    """Start the bridge and MCP daemons as detached background processes."""
+    """Start the bridge as a background service (systemd user unit on Linux,
+    LaunchAgent on macOS) and the MCP daemon."""
     ui.console.print(ui.banner())
-    result = daemon.up_all()
+    result = _service(daemon.up_all)
 
     bridge_state = "up" if result.bridge.healthy else "down"
     mcp_state = "up" if (result.mcp.already_running or result.mcp.pid) else "down"
@@ -134,8 +143,8 @@ def up() -> None:
 
 @app.command()
 def down() -> None:
-    """Stop the bridge and MCP daemons."""
-    daemon.down_all()
+    """Stop and disable the bridge service and stop the MCP daemon."""
+    _service(daemon.down_all)
     ui.console.print(ui.badge("down"), "bridge and mcp stopped")
 
 
@@ -143,7 +152,7 @@ def down() -> None:
 def status() -> None:
     """Show daemon status: pid, alive state, and bridge REST reachability."""
     ui.console.print(ui.banner())
-    statuses = daemon.statuses()
+    statuses = _service(daemon.statuses)
 
     table = ui.styled_table("wa status", ["Service", "PID", "Alive", "REST"])
     for svc in (statuses.bridge, statuses.mcp):
@@ -300,7 +309,7 @@ def doctor() -> None:
     uv_ok = shutil.which("uv") is not None
     checks.append(("uv on PATH", uv_ok, "install uv: https://docs.astral.sh/uv/"))
 
-    statuses = daemon.statuses()
+    statuses = _service(daemon.statuses)
     daemons_ok = statuses.bridge.alive and statuses.mcp.alive
     checks.append(("daemons running", daemons_ok, "run `wa up` to start the bridge and mcp daemons"))
 
@@ -337,7 +346,7 @@ def doctor() -> None:
 
 media_app = typer.Typer(
     name="media",
-    help="Resolve received media to a local file (bridge first, WhatsApp Desktop store fallback).",
+    help="Resolve received media to a local file (bridge first, WhatsApp Desktop store fallback on macOS).",
     no_args_is_help=True,
     add_completion=False,
     context_settings={"help_option_names": ["-h", "--help"]},
