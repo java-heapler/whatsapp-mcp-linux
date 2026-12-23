@@ -692,3 +692,22 @@ def test_all_repo_derived_paths_are_pathlib_path_instances(tmp_path, monkeypatch
 
     for fn in (config.bridge_binary, config.contacts_db, config.messages_db):
         assert isinstance(fn(), Path)
+
+
+# --- desktop_root(): WhatsApp Desktop import is macOS-only ---
+
+
+def test_desktop_root_on_darwin_is_group_container(monkeypatch):
+    monkeypatch.delenv("WA_DESKTOP_ROOT", raising=False)
+    root = config.desktop_root(platform="darwin")
+    assert root == Path.home() / "Library" / "Group Containers" / "group.net.whatsapp.WhatsApp.shared"
+
+
+def test_desktop_root_on_linux_is_none(monkeypatch):
+    monkeypatch.delenv("WA_DESKTOP_ROOT", raising=False)
+    assert config.desktop_root(platform="linux") is None
+
+
+def test_desktop_root_env_override_wins_on_any_platform(monkeypatch, tmp_path):
+    monkeypatch.setenv("WA_DESKTOP_ROOT", str(tmp_path))
+    assert config.desktop_root(platform="linux") == tmp_path

@@ -16,7 +16,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
 
-from wa_cli import api, config
+from wa_cli import api, config, service
+
+BRIDGE_SERVICE = "whatsapp-bridge"
 
 DEFAULT_GRACE_SECONDS = 5.0
 DEFAULT_POLL_INTERVAL = 0.1
@@ -205,8 +207,18 @@ def tail_lines(logfile: Path, n: int) -> list[str]:
     return lines[-n:] if n > 0 else []
 
 
+def bridge_spec() -> service.ServiceSpec:
+    return service.ServiceSpec(
+        name=BRIDGE_SERVICE,
+        argv=[str(config.bridge_binary())],
+        cwd=config.repo_root() / "whatsapp-bridge",  # the bridge opens store/ relative to cwd
+        log=config.bridge_log(),
+    )
+
+
 def up_all(
     *,
+    manager: service.ServiceManager | None = None,
     spawn: Callable[..., object] = subprocess.Popen,
     kill: Kill = os.kill,
     sleep: Sleep = time.sleep,
@@ -214,19 +226,21 @@ def up_all(
     health_timeout: float = DEFAULT_HEALTH_TIMEOUT,
     poll_interval: float = DEFAULT_POLL_INTERVAL,
 ) -> UpResult:
-    """Start the bridge and MCP daemons, health-gating the bridge afterward.
+    """Start the bridge service and MCP daemon, health-gating the bridge afterward.
 
-    The bridge is polled via api.bridge_alive for up to `health_timeout`
-    seconds; the MCP daemon has no network probe (pidfile-only per spec §2.2).
+    The bridge runs under the OS service manager (systemd user unit on Linux,
+    LaunchAgent on macOS) so it survives logout and restarts on crash. It is
+    polled via api.bridge_alive for up to `health_timeout` seconds; the MCP
+    daemon has no network probe (pidfile-only per spec §2.2).
     """
-    bridge_result = start(
-        "bridge",
-        [str(config.bridge_binary())],
-        cwd=config.repo_root() / "whatsapp-bridge",
-        logfile=config.bridge_log(),
-        pidfile=config.bridge_pidfile(),
-        spawn=spawn,
-        kill=kill,
+    manager = manager or service.for_platform()
+    running = manager.pid(BRIDGE_SERVICE)
+    if running is None:
+        manager.start(bridge_spec())
+    bridge_result = StartResult(
+        name="bridge",
+        pid=running if running is not None else manager.pid(BRIDGE_SERVICE),
+        already_running=running is not None,
     )
 
     mcp_result = start(
@@ -253,24 +267,25 @@ def up_all(
     return UpResult(bridge=bridge_result, mcp=mcp_result)
 
 
-def down_all(*, kill: Kill = os.kill, sleep: Sleep = time.sleep) -> None:
-    """Stop both the bridge and MCP daemons."""
-    stop(config.bridge_pidfile(), kill=kill, sleep=sleep)
+def down_all(
+    *, manager: service.ServiceManager | None = None, kill: Kill = os.kill, sleep: Sleep = time.sleep
+) -> None:
+    """Stop (and disable) the bridge service and stop the MCP daemon."""
+    (manager or service.for_platform()).stop(BRIDGE_SERVICE)
     stop(config.mcp_pidfile(), kill=kill, sleep=sleep)
 
 
-def statuses(*, kill: Kill = os.kill) -> Statuses:
+def statuses(*, manager: service.ServiceManager | None = None, kill: Kill = os.kill) -> Statuses:
     """Aggregate status for both daemons.
 
     Bridge status also probes REST reachability via api.bridge_alive; MCP
     status is pidfile-only (no network probe exists for it).
     """
-    bridge_pidfile = config.bridge_pidfile()
-    bridge_alive_flag = is_alive(bridge_pidfile, kill=kill)
+    bridge_pid = (manager or service.for_platform()).pid(BRIDGE_SERVICE)
     bridge_status = ServiceStatus(
         name="bridge",
-        pid=pid_of(bridge_pidfile) if bridge_alive_flag else None,
-        alive=bridge_alive_flag,
+        pid=bridge_pid,
+        alive=bridge_pid is not None,
         rest_reachable=api.bridge_alive(config.bridge_url()),
     )
 
